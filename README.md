@@ -1,1 +1,144 @@
+# ⚡ LF-Rejoin — Lua API Documentation
 
+คู่มือการเชื่อมต่อสคริปต์ฟาร์มกับโปรแกรม **LF-Rejoin** ผ่าน WebSocket (`ws://127.0.0.1:6979`) สำหรับอัปเดตสถานะ **`ONLINE`**, แสดงข้อความหน้าตาราง (`Description`), ส่งข้อมูล **Sheet**, และสลับสถานะเป็น **`FARMING`** / **`DONE`** อัตโนมัติ
+
+---
+
+## การติดตั้งตัวเชื่อม (Autoexec Loader)
+
+วางโค้ดด้านล่างไว้ในโฟลเดอร์ `autoexec` ของ Executor เพื่อเชื่อมตัวเกมกับ LF-Rejoin อัตโนมัติเมื่อเข้าแมพ:
+
+```lua
+getgenv().LF_Rejoin = {
+    port = 6979,          -- พอร์ต WebSocket (ตรงกับ WS :6979 บนโปรแกรม)
+    fps_cap = 0,          -- 0 = ปิด, ใส่เลขเช่น 30 เพื่อล็อก FPS
+    no_render = false,    -- true = ปิดภาพ 3D ช่วยประหยัด GPU/CPU
+    anti_afk = true,      -- true = กันเตะ AFK 20 นาทีอัตโนมัติ
+    auto_friend = false,  -- true = แอดเพื่อนในเซิร์ฟอัตโนมัติทุก 1 นาที
+}
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Jetskix2/LF-Rejoin/main/lf_sync.lua"))()
+```
+
+> เมื่อโหลดเสร็จแล้ว โปรแกรมจะขึ้นสถานะ **`ONLINE`** พร้อม `JobId` ทันที และเปิดใช้งานฟังก์ชันทั้งหมดผ่าน `getgenv().LFRejoin`
+
+---
+
+## 1. ฟังก์ชัน `LFRejoin.SetNote(text, sheetData)`
+
+ใช้สำหรับอัปเดตข้อความในช่อง **Description** บนหน้าโปรแกรม LF-Rejoin และสามารถส่งข้อมูลเพิ่มเติมสำหรับ **Google Sheets / Snapshot** ไปพร้อมกันได้ *(สามารถเรียกชื่อ `LFRejoin.SetDescription(...)` แทนได้เหมือนกัน)*
+
+### พารามิเตอร์
+
+| พารามิเตอร์ | ประเภท | จำเป็น | คำอธิบาย |
+|---|---|---|---|
+| `text` | `string` | จำเป็น | ข้อความที่ต้องการให้แสดงในช่อง Description บน LF-Rejoin |
+| `sheetData` | `table` หรือ `string` (JSON) | ไม่บังคับ | ข้อมูลสำหรับส่งเข้า Sheet (ส่งเป็น Lua Table ตรงๆ หรือ JSON String ก็ได้) |
+
+### ค่าที่คืนกลับ (Return)
+
+| ค่าที่คืน | ความหมาย |
+|---|---|
+| `true, nil` | ส่งข้อมูลไปยัง LF-Rejoin สำเร็จ |
+| `false, err` | ส่งไม่สำเร็จ พร้อมข้อความสาเหตุ (`err`) |
+
+### ตัวอย่างการใช้งาน
+
+#### แบบที่ 1: ส่งเฉพาะข้อความ Description
+```lua
+local LF = getgenv().LFRejoin
+if LF then
+    LF.SetNote("Lv. 2550 | Beli: 12.5M | Frag: 45,000")
+end
+```
+
+#### แบบที่ 2: ส่งข้อความพร้อมข้อมูล Sheet (ส่งเป็น Lua Table ตรงๆ ได้เลย)
+```lua
+local LF = getgenv().LFRejoin
+if LF then
+    local stats = {
+        Level = 2550,
+        Beli = 12500000,
+        Fragments = 45000,
+    }
+    local ok, err = LF.SetNote("Lv. 2550 | 12.5M Beli", stats)
+    if not ok then
+        warn("[LF-Rejoin] SetNote failed:", err)
+    end
+end
+```
+
+> **หมายเหตุ:** LF-Rejoin ส่งข้อมูลแบบ JSON ผ่าน WebSocket โดยตรง จึงสามารถใช้สัญลักษณ์ `|`, `;`, อีโมจิ และภาษาไทยในข้อความได้ปกติ
+
+---
+
+## 2. ฟังก์ชัน `LFRejoin.SetFarming(note)`
+
+ใช้เปลี่ยนสถานะไอดีบน LF-Rejoin เป็น **`FARMING`** พร้อมระบุข้อความอธิบายเพิ่มเติมได้ (ไม่บังคับ)
+
+```lua
+local LF = getgenv().LFRejoin
+if LF then
+    LF.SetFarming("Auto Farm Boss — Sea 3")
+end
+```
+
+---
+
+## 3. ฟังก์ชัน `LFRejoin.SetDone(note)`
+
+ใช้แจ้งโปรแกรม LF-Rejoin ว่าไอดีนี้ **ฟาร์มครบเงื่อนไขแล้ว (`DONE`)** เมื่อส่งสำเร็จ โปรแกรมจะเปลี่ยนสถานะเป็น `DONE` (และปิดจอ / ดึงตัวสำรองมาฟาร์มต่อให้อัตโนมัติหากเปิดโหมด `AUTO` ไว้)
+
+### ตัวอย่างแบบสั้น (ไม่เช็คค่าตอบกลับ)
+```lua
+local gems = 1000
+if gems >= 500 then
+    local LF = getgenv().LFRejoin
+    if LF then
+        LF.SetDone("ครบ 500 เพชรแล้ว")
+    end
+end
+```
+
+### ตัวอย่างแบบตรวจสอบผลลัพธ์ (`ok, err`)
+```lua
+local gems = 1000
+if gems >= 500 then
+    local LF = getgenv().LFRejoin
+    if LF then
+        local ok, err = LF.SetDone("ครบ 500 เพชรแล้ว")
+        if ok then
+            print("[LF-Rejoin] ส่งสถานะ DONE สำเร็จ")
+        else
+            warn("[LF-Rejoin] ส่งสถานะ DONE ไม่สำเร็จ:", err)
+        end
+    end
+end
+```
+
+### ค่าที่คืนกลับ (Return)
+
+| ค่าที่คืน | ความหมาย |
+|---|---|
+| `true, nil` | ส่งคำสั่งเปลี่ยนเป็น `DONE` สำเร็จ |
+| `false, err` | ส่งคำสั่งไม่สำเร็จ พร้อมข้อความสาเหตุ (`err`) |
+
+---
+
+## 4. ฟังก์ชัน `LFRejoin.SendSheet(dataTable)`
+
+ใช้ส่งข้อมูลตาราง (Sheet Snapshot) แยกต่างหากโดยไม่เปลี่ยนข้อความ Description เดิม
+
+```lua
+local LF = getgenv().LFRejoin
+if LF then
+    LF.SendSheet({
+        Level = 2550,
+        Diamonds = 1500,
+        Status = "Farming",
+    })
+end
+```
+
+---
+
+© 2026 LF-Shop. All Rights Reserved By **Jetx**
