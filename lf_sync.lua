@@ -2,7 +2,8 @@
     LF-Rejoin Client Sync (`lf_sync.lua`)
     Official Repo: https://github.com/Jetskix2/LF-Rejoin
     Raw URL: https://raw.githubusercontent.com/Jetskix2/LF-Rejoin/main/lf_sync.lua
-    Compatible with: Volt, Spellex, Wave, Potassium, Synapse/UNC WebSocket executors
+    Compatible with: Volt, Spellex, Wave, Potassium, Synapse/UNC executors
+    Transport: Native WebSocket (primary) + automatic HTTP Heartbeat fallback on same port
 ]]
 
 if not game:IsLoaded() then
@@ -124,7 +125,6 @@ local function resolveWs()
     end
 
     local fn
-    -- Global & getgenv() WebSocket (Volt / UNC standard)
     fn = pick(WebSocket, "connect") or pick(WebSocket, "Connect") or pick(WebSocket, "new")
     if fn then return fn, "WebSocket" end
 
@@ -152,16 +152,110 @@ local function resolveWs()
     return nil, nil
 end
 
-local connectWs, wsSource = resolveWs()
-if not connectWs then
-    logWarn("WebSocket API unavailable in this executor (WebSocket.connect not found)")
-    env._LF_SYNC_ACTIVE = false
-    return
+-- Locate executor HTTP request function for automatic fallback
+local function resolveHttpRequest()
+    if type(request) == "function" then return request, "request" end
+    if type(env.request) == "function" then return env.request, "env.request" end
+    if type(http_request) == "function" then return http_request, "http_request" end
+    if type(env.http_request) == "function" then return env.http_request, "env.http_request" end
+    if type(http) == "table" and type(http.request) == "function" then return http.request, "http.request" end
+    if type(env.http) == "table" and type(env.http.request) == "function" then return env.http.request, "env.http.request" end
+    if type(syn) == "table" and type(syn.request) == "function" then return syn.request, "syn.request" end
+    if type(fluxus) == "table" and type(fluxus.request) == "function" then return fluxus.request, "fluxus.request" end
+    return nil, nil
 end
+
+local connectWs, wsSource = resolveWs()
+local httpReqFn, httpSource = resolveHttpRequest()
 
 local socket = nil
 local connected = false
+local transportMode = nil -- "ws" or "http"
+local activeHttpBase = nil
 local shuttingDown = false
+
+local function urlEncode(str)
+    local ok, res = pcall(HttpService.UrlEncode, HttpService, tostring(str or ""))
+    if ok and type(res) == "string" then
+        return res
+    end
+    return tostring(str or ""):gsub("([^%w%-_%.~])", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end)
+end
+
+local HTTP_BASES = {
+    string.format("http://127.0.0.1:%d/lf-hb", WS_PORT),
+    string.format("http://localhost:%d/lf-hb", WS_PORT),
+}
+
+local function httpGetRaw(url)
+    if httpReqFn then
+        local ok, res = pcall(httpReqFn, { Url = url, Method = "GET" })
+        if ok and type(res) == "table" then
+            local code = tonumber(res.StatusCode or res.status_code or res.Status or 0) or 0
+            if code >= 200 and code < 300 then
+                return true, tostring(res.Body or res.body or "")
+            end
+            return false, "http " .. tostring(code)
+        elseif ok and type(res) == "string" then
+            return true, res
+        end
+    end
+    local okGet, bodyOrErr = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if okGet and type(bodyOrErr) == "string" then
+        return true, bodyOrErr
+    end
+    return false, tostring(bodyOrErr or "http failed")
+end
+
+local function httpSendFrame(frame, baseOverride)
+    local base = baseOverride or activeHttpBase
+    if not base then
+        return false, "no http endpoint"
+    end
+    local cmd = tostring(frame.command or "")
+    if cmd == "" then
+        if frame.type == "sheet_data" then
+            cmd = "sheet"
+        elseif frame.status ~= nil then
+            cmd = "status"
+        else
+            cmd = "ping"
+        end
+    end
+    local parts = {
+        "cmd=" .. urlEncode(cmd),
+        "u=" .. urlEncode(accountName),
+    }
+    if frame.serverid ~= nil and tostring(frame.serverid) ~= "" then
+        table.insert(parts, "job=" .. urlEncode(frame.serverid))
+    end
+    if frame.status ~= nil then
+        table.insert(parts, "st=" .. urlEncode(frame.status))
+    end
+    if frame.description ~= nil then
+        table.insert(parts, "desc=" .. urlEncode(frame.description))
+    end
+    local sheetPayload = frame["pay" .. "load"]
+    if sheetPayload ~= nil then
+        local okEnc, enc = pcall(HttpService.JSONEncode, HttpService, sheetPayload)
+        if okEnc and type(enc) == "string" then
+            table.insert(parts, "sheet=" .. urlEncode(enc))
+        end
+    end
+    local url = base .. "?" .. table.concat(parts, "&")
+    local ok, body = httpGetRaw(url)
+    if not ok then
+        return false, body
+    end
+    if type(body) == "string" and body:find('"ok":true', 1, true) then
+        return true, nil
+    end
+    return false, "unexpected response"
+end
 
 local function isSocketClosed(ws)
     if not ws then
@@ -183,7 +277,6 @@ local function wsSendRaw(ws, raw)
     if ok then
         return true, nil
     end
-    -- Fallback for executors exposing dot-call ws.Send(raw) or lowercase ws:send(raw)
     local ok2, err2 = pcall(function()
         if type(ws.Send) == "function" then
             ws.Send(raw)
@@ -218,7 +311,18 @@ local function wsCloseSafe(ws)
 end
 
 local function pushFrame(frame)
-    if not connected or not socket or isSocketClosed(socket) then
+    if not connected then
+        return false, "not connected to LF-Rejoin"
+    end
+    if transportMode == "http" then
+        local okHttp, errHttp = httpSendFrame(frame)
+        if not okHttp then
+            connected = false
+            return false, errHttp
+        end
+        return true, nil
+    end
+    if not socket or isSocketClosed(socket) then
         connected = false
         return false, "not connected to LF-Rejoin"
     end
@@ -361,18 +465,21 @@ pcall(function()
         end
         if plr == me then
             shuttingDown = true
-            pushFrame({
-                command = "diag",
-                event = "offline",
-                code = 285,
-                name = "DisconnectClientRequest",
-            })
-            wsCloseSafe(socket)
+            if transportMode == "http" then
+                pcall(httpSendFrame, { command = "offline" })
+            else
+                pushFrame({
+                    command = "diag",
+                    event = "offline",
+                    code = 285,
+                    name = "DisconnectClientRequest",
+                })
+                wsCloseSafe(socket)
+            end
         end
     end)
 end)
 
--- Try both bare and trailing-slash loopback endpoints (handles strict Rust/C++ WS parsers like Volt)
 local WS_ENDPOINTS = {
     string.format("ws://127.0.0.1:%d/", WS_PORT),
     string.format("ws://127.0.0.1:%d", WS_PORT),
@@ -380,7 +487,10 @@ local WS_ENDPOINTS = {
     string.format("ws://localhost:%d", WS_PORT),
 }
 
-local function connectAnyEndpoint()
+local function connectAnyWsEndpoint()
+    if not connectWs then
+        return nil, WS_ENDPOINTS[1], "WebSocket API unavailable"
+    end
     local lastErr = "no endpoint responded"
     for _, url in ipairs(WS_ENDPOINTS) do
         local ok, wsOrErr = pcall(connectWs, url)
@@ -392,13 +502,30 @@ local function connectAnyEndpoint()
     return nil, WS_ENDPOINTS[1], lastErr
 end
 
--- WebSocket session & heartbeat worker
+local function connectAnyHttpEndpoint()
+    local lastErr = "http heartbeat unavailable"
+    for _, base in ipairs(HTTP_BASES) do
+        local ok, err = httpSendFrame({
+            command = "online",
+            serverid = tostring(game.JobId or ""),
+        }, base)
+        if ok then
+            return base, nil
+        end
+        lastErr = tostring(err or "http failed")
+    end
+    return nil, lastErr
+end
+
+-- Session & heartbeat worker (WebSocket first, automatic HTTP fallback if WS blocked)
 task.spawn(function()
     local lastWarnAt = 0
     while not shuttingDown and env._LF_SYNC_GEN == MY_GEN do
-        local ws, usedUrl, connErr = connectAnyEndpoint()
+        local ws, usedUrl, wsErr = connectAnyWsEndpoint()
         if ws then
             socket = ws
+            transportMode = "ws"
+            activeHttpBase = nil
             connected = true
             logInfo(string.format("Connected (%s -> %s) as %s", tostring(wsSource), tostring(usedUrl), accountName))
 
@@ -449,13 +576,48 @@ task.spawn(function()
             if socket == ws then
                 connected = false
                 socket = nil
+                transportMode = nil
             end
             wsCloseSafe(ws)
         else
-            local now = os.clock()
-            if (now - lastWarnAt) >= 15 then
-                lastWarnAt = now
-                logWarn(string.format("WS connect failed (port %d via %s): %s", WS_PORT, tostring(wsSource), tostring(connErr)))
+            -- Automatic HTTP heartbeat fallback on the same LF-Rejoin port
+            local httpBase, httpErr = connectAnyHttpEndpoint()
+            if httpBase then
+                socket = nil
+                transportMode = "http"
+                activeHttpBase = httpBase
+                connected = true
+                logInfo(string.format("Connected (HTTP %s -> %s) as %s", tostring(httpSource or "HttpGet"), httpBase, accountName))
+
+                local fails = 0
+                while connected and not shuttingDown and env._LF_SYNC_GEN == MY_GEN do
+                    task.wait(HEARTBEAT_SEC)
+                    if not connected or shuttingDown or env._LF_SYNC_GEN ~= MY_GEN then
+                        break
+                    end
+                    local okPing, errPing = httpSendFrame({
+                        command = "ping",
+                        serverid = tostring(game.JobId or ""),
+                    })
+                    if okPing then
+                        fails = 0
+                    else
+                        fails = fails + 1
+                        if fails >= 3 then
+                            logWarn("HTTP heartbeat lost: " .. tostring(errPing))
+                            break
+                        end
+                    end
+                end
+                connected = false
+                transportMode = nil
+                activeHttpBase = nil
+            else
+                local now = os.clock()
+                if (now - lastWarnAt) >= 15 then
+                    lastWarnAt = now
+                    logWarn(string.format("Connect failed (port %d | WS=%s | HTTP=%s)", WS_PORT, tostring(wsErr), tostring(httpErr)))
+                end
             end
         end
 
