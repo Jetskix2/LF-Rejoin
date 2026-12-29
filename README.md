@@ -141,7 +141,85 @@ end
 
 ---
 
-## 5. การใช้งานร่วมกับสคริปต์ Log ภายนอก (Horst / Roblox Account Manager)
+## 5. ตัวอย่างสคริปต์ดึงข้อมูลในเกมขึ้น Description (วางแยกไฟล์ใน Auto Execute)
+
+สามารถสร้างสคริปต์ดึงค่าในตัวเกม **แยกไว้อีกไฟล์ในโฟลเดอร์ `autoexec`** (คู่กับไฟล์โหลด `lf_sync.lua`) ได้เลย โดยให้รอ `getgenv().LFRejoin` พร้อม แล้ววนส่งข้อมูลขึ้นช่อง **`DESCRIPTION`** ทุก 15 วินาที:
+
+```lua
+repeat task.wait() until game:IsLoaded()
+
+local Players = game:GetService("Players")
+local lp = Players.LocalPlayer
+while not lp do
+    task.wait(0.2)
+    lp = Players.LocalPlayer
+end
+
+-- รอตัวเชื่อม LF-Rejoin โหลดเสร็จ (จากไฟล์ lf_sync.lua ใน autoexec)
+while not getgenv().LFRejoin do
+    task.wait(0.5)
+end
+local LF = getgenv().LFRejoin
+
+-- ตัวช่วยใส่ลูกน้ำให้ตัวเลข เช่น 1250000 -> 1,250,000
+local function fmt(n)
+    local s = tostring(math.floor(tonumber(n) or 0))
+    return (s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+end
+
+-- ตัวช่วยดึงค่าจาก leaderstats หรือ Attribute (แก้ชื่อตามแมพที่เล่นได้)
+local function readStat(keys, defaultVal)
+    local stats = lp:FindFirstChild("leaderstats") or lp:FindFirstChild("Data")
+    for _, name in ipairs(keys) do
+        if stats then
+            local obj = stats:FindFirstChild(name)
+            if obj and obj.Value ~= nil then
+                return obj.Value
+            end
+        end
+        local attr = lp:GetAttribute(name)
+        if attr ~= nil then
+            return attr
+        end
+    end
+    return defaultVal or 0
+end
+
+-- ค่าที่ตั้งเป็นตัวอย่าง (แก้เช็คจากโครงสร้างของแต่ละแมพได้อิสระ)
+local UPDATE_INTERVAL = 15
+local TARGET_GEMS = 100000 -- 0 = ไม่เช็คเงื่อนไข DONE
+local doneSent = false
+
+while task.wait(UPDATE_INTERVAL) do
+    local level = readStat({ "Level", "Lv", "Lvl" }, 0)
+    local gold  = readStat({ "Gold", "Cash", "Money", "Coins", "Beli" }, 0)
+    local gems  = readStat({ "Gems", "Diamonds", "Fragments" }, 0)
+
+    local desc = string.format(
+        "⭐ Level: %s ┇ 💰 Gold: %s ┇ 💎 Gems: %s",
+        fmt(level), fmt(gold), fmt(gems)
+    )
+
+    -- อัปเดตข้อความขึ้นช่อง DESCRIPTION บนหน้า Accounts และ Re-Launch
+    LF.SetNote(desc)
+
+    -- ตัวอย่าง: ถ้าครบเป้าหมายแล้วให้ส่งสถานะ DONE อัตโนมัติ (ต้องมี Key Premium)
+    if TARGET_GEMS > 0 and not doneSent and (tonumber(gems) or 0) >= TARGET_GEMS then
+        local ok = LF.SetDone("✅ ครบ " .. fmt(TARGET_GEMS) .. " เพชรแล้ว")
+        if ok then
+            doneSent = true
+        end
+    end
+end
+```
+
+> **วิธีดูข้อความในโปรแกรม:**
+> - **หน้า Accounts:** แสดงในคอลัมน์ **`DESCRIPTION`** โดยตรง และใช้ช่องค้นหา (`Search`) กรองหาชื่อไอเทม/ตัวละครได้
+> - **หน้า Re-Launch:** กดคลิกที่หัวคอลัมน์ **`JOBID`** เพื่อสลับมุมมองเป็น **`DESCRIPTION`** ได้ระหว่างบอทกำลังรัน
+
+---
+
+## 6. การใช้งานร่วมกับสคริปต์ Log ภายนอก (Horst / Roblox Account Manager)
 
 `lf_sync.lua` มีตัวเชื่อม (Compatibility Bridge) ในตัว สามารถวางสคริปต์ดึงของในเกม **แยกไว้อีกไฟล์ใน `autoexec`** ร่วมกับ `lf_sync.lua` ได้ทันที โดยไม่ต้องแก้โค้ดสคริปต์ฟาร์ม:
 
