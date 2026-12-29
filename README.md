@@ -1,6 +1,6 @@
 # ⚡ LF-Rejoin — Lua API Documentation
 
-คู่มือเชื่อมสคริปต์กับโปรแกรม **LF-Rejoin** ผ่านพอร์ต `6979` สำหรับขึ้นสถานะ **`ONLINE`**, แสดงข้อมูลหน้าตาราง (**Description**), และตัดสถานะ **`FARMING`** / **`DONE`**
+คู่มือเชื่อมสคริปต์กับโปรแกรม **LF-Rejoin** ผ่านพอร์ต `6979` สำหรับขึ้นสถานะ **`ONLINE`**, แสดงข้อมูลหน้าตาราง (**Description**), และตัดสถานะ **`DONE`**
 
 ---
 
@@ -26,14 +26,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Jetskix2/LF-Rejoin/ma
 | คำสั่ง | หน้าที่ |
 |---|---|
 | `LFRejoin.SetNote(text)` | แสดง/อัปเดตข้อความในช่อง **Description** (รองรับอีโมจิและภาษาไทย) |
-| `LFRejoin.SetFarming(note)` | เปลี่ยนสถานะเป็น **`FARMING`** (ใส่ข้อความเพิ่มได้) |
 | `LFRejoin.SetDone(note)` | แจ้งฟาร์มครบแล้ว **`DONE`** *(คืนค่า `true, nil` เมื่อส่งสำเร็จ)* |
 
 ```lua
 local LF = getgenv().LFRejoin
 if LF then
     LF.SetNote("⭐ Level: 2550 | 💰 Beli: 12.5M | 💎 Frag: 45,000")
-    LF.SetFarming("Auto Farm — Sea 3")
 
     local gems = 1000
     if gems >= 500 then
