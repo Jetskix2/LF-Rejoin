@@ -126,10 +126,8 @@ local function readStat(names, fallback)
     return (ok and val ~= nil) and val or (fallback or 0)
 end
 
--- 4) ตั้งค่ารอบอัปเดตและเงื่อนไข DONE
+-- 4) ตั้งค่ารอบอัปเดตและส่งข้อความขึ้น Description
 local UPDATE_EVERY_SEC = 15   -- อัปเดตทุก 15 วินาที (แนะนำ 10-30 วิ)
-local TARGET_GEMS = 100000    -- ใส่ 0 ถ้ายังไม่ต้องการให้ตัดเป็น DONE
-local doneSent = false
 
 while task.wait(UPDATE_EVERY_SEC) do
     local level = readStat({ "Level", "Lv", "Lvl" }, 0)
@@ -142,14 +140,6 @@ while task.wait(UPDATE_EVERY_SEC) do
         fmt(level), fmt(gold), fmt(gems)
     )
     LF.SetNote(text)
-
-    -- เช็กเงื่อนไขจบงาน DONE (ส่งเพียงครั้งเดียวเมื่อครบ)
-    if TARGET_GEMS > 0 and not doneSent and (tonumber(gems) or 0) >= TARGET_GEMS then
-        local ok = LF.SetDone("✅ ครบ " .. fmt(TARGET_GEMS) .. " เพชรแล้ว")
-        if ok then
-            doneSent = true
-        end
-    end
 end
 ```
 
@@ -157,7 +147,51 @@ end
 
 ---
 
-## 4. วิธีดูข้อมูลและแก้ปัญหาเบื้องต้น
+## 4. ตัวอย่างสคริปต์เช็กเงื่อนไข DONE (แยกไฟล์ต่างหาก)
+
+ถ้าต้องการให้ไอดีตัดเป็น **`DONE`** อัตโนมัติเมื่อฟาร์มครบเป้าหมาย สามารถเขียนแยกเป็นอีกไฟล์ใน `autoexec` (หรือเรียกในสคริปต์ฟาร์ม) โดยไม่ปนกับสคริปต์แสดง Description:
+
+```lua
+repeat task.wait() until game:IsLoaded()
+
+local Players = game:GetService("Players")
+local lp = Players.LocalPlayer
+while not lp do
+    task.wait(0.2)
+    lp = Players.LocalPlayer
+end
+
+while not getgenv().LFRejoin do
+    task.wait(0.5)
+end
+local LF = getgenv().LFRejoin
+
+-- ตั้งเป้าหมายที่ต้องการให้ส่งสถานะ DONE
+local TARGET_GEMS = 100000
+local CHECK_EVERY_SEC = 15
+local doneSent = false
+
+while not doneSent and task.wait(CHECK_EVERY_SEC) do
+    local gems = 0
+    pcall(function()
+        local stats = lp:FindFirstChild("leaderstats") or lp:FindFirstChild("Data")
+        local obj = stats and (stats:FindFirstChild("Gems") or stats:FindFirstChild("Diamonds"))
+        gems = tonumber((obj and obj.Value) or lp:GetAttribute("Gems") or 0) or 0
+    end)
+
+    if gems >= TARGET_GEMS then
+        local ok = LF.SetDone("✅ ฟาร์มครบตามเป้าหมายแล้ว")
+        if ok then
+            doneSent = true
+            break
+        end
+    end
+end
+```
+
+---
+
+## 5. วิธีดูข้อมูลและแก้ปัญหาเบื้องต้น
 
 - **ดูในหน้า Accounts:** ข้อความจะแสดงในคอลัมน์ **`DESCRIPTION`** และพิมพ์ชื่อไอเทม/ค่าต่างๆ ลงในช่องค้นหา (`Search accounts...`) เพื่อกรองหาไอดีที่ต้องการได้
 - **ดูในหน้า Re-Launch:** กดคลิกที่หัวคอลัมน์ **`JOBID`** เพื่อสลับมุมมองเป็น **`DESCRIPTION`** ระหว่างเปิดจอฟาร์มได้
